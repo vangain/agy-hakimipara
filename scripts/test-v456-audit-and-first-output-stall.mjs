@@ -507,8 +507,8 @@ test('6. Audit OPT-3 & OPT-4：表情包收藏并发 Single-Flight 防重入 + �
   });
 
   const [r1, r2] = await Promise.all([
-    runtime.collectStickerV2('group:888', { messageId: 'm-11', remark: '猫猫点头' }),
-    runtime.collectStickerV2('group:888', { messageId: 'm-11', remark: '猫猫点头' }),
+    runtime.collectStickerV2('qq:group:888', { messageId: 'm-11', remark: '猫猫点头' }),
+    runtime.collectStickerV2('qq:group:888', { messageId: 'm-11', remark: '猫猫点头' }),
   ]);
   assert.equal(addCustomFaceCalls, 1, '并发收藏同一表情时 Single-Flight 应合并为 1 次 add_custom_face 上传');
   assert.equal(r1.emojiId, 'emo-sf-001');

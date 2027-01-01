@@ -413,3 +413,65 @@ test('Bug 2: 桌宠默认自动继承主人私聊独立角色卡，且当两端�
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
 });
+
+test('explicit WeChat bypasses QQ sync and upload, forwards session context and reports local import duplicates', async () => {
+  const wx = 'wechat:group:101';
+  const qq = 'qq:group:101';
+  const calls = [];
+  const recentMessages = ['image', 'sticker', 'face'].map(kind => ({ messageId: kind, media: [{ kind }] }));
+  const fetch = async (media, opts) => {
+    calls.push([media.kind, opts.sessionKey]);
+    return { buffer: JPG_OTHER };
+  };
+  let entries = [];
+  let active = wx;
+  const runtime = createStickerCollectAndNotesRuntime({
+    getCfg: () => ({ onebot: { httpUrl: 'http://localhost' } }),
+    getBot: () => ({ isConnected: true, request: async action => { calls.push(action); return { retcode: 1 }; } }),
+    syncStickerLibrary: async () => { calls.push('sync'); },
+    fetchOneBotImage: fetch, fetchFaceMedia: fetch, getSocialV2State: () => ({ recentMessages }),
+    getStickerEntries: () => entries, setStickerEntries: next => { entries = next; },
+    findSticker, normalizeNoteScope, getStickerPrivacyScope, stickerForScope, compressImageForSticker,
+    captureSendGuard: () => () => {}, saveStickerStoreSafe() {}, log() {},
+    mergeLocalStickersIntoLibrary: list => list,
+    importStickerBatchAsync: async ({ existingEntries }) => {
+      if (existingEntries.length) {
+        assert.equal(existingEntries[0].collectedScope, active);
+        return { skipped: [{ reason: 'duplicate', duplicateOf: existingEntries[0].id }] };
+      }
+      const entry = { id: 'local:collected/' + entries.length, collectedScope: active };
+      entries.push(entry);
+      return { imported: [entry] };
+    },
+  });
+  await assert.rejects(runtime.collectStickerV2('group:101', 'image'), /显式平台/);
+  const first = await runtime.collectStickerV2(wx, 'image');
+  assert.equal(first.via, 'local_pack');
+  assert.ok(!first.deduplicated);
+  for (const kind of ['sticker', 'face']) {
+    const result = await runtime.collectStickerV2(wx, kind);
+    assert.equal(result.via, 'local_pack');
+    assert.equal(result.deduplicated, true);
+    assert.equal(result.matchReason, 'local_import_duplicate');
+    assert.equal(result.duplicateOf, first.emojiId);
+  }
+  assert.deepEqual(calls, [['image', wx], ['sticker', wx], ['face', wx]]);
+  active = qq;
+  assert.equal((await runtime.collectStickerV2(qq, 'image')).via, 'local_pack');
+  assert.deepEqual(calls.slice(3), [['image', qq], 'sync', 'add_custom_face']);
+});
+
+test('WeChat media reads get_image without generating a QQ CDN candidate', async () => {
+  const { createMediaPipeline } = await import('../src/bridge/media-pipeline.js');
+  const key = 'wechat:private:202';
+  const requests = [];
+  const pipeline = createMediaPipeline({
+    getCfg: () => ({}),
+    getBotForMedia: (_, opts) => ({
+      getImage: async ({ file }) => { requests.push([opts.sessionKey, file]); return { data: JPG_OTHER.toString('base64') }; },
+    }),
+  });
+  const result = await pipeline.fetchOneBotImage({ kind: 'sticker', file: 'test.jpg', emojiId: 'a'.repeat(32) }, { sessionKey: key });
+  assert.deepEqual(requests, [[key, 'test.jpg']]);
+  assert.deepEqual(result.buffer, JPG_OTHER);
+});
