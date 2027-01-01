@@ -174,6 +174,7 @@ export function createMediaPipeline(ctx) {
     getMessageMediaStore,
     generatedImageArchive = null,
     extractMediaFromSegments,
+    fetchBuffer = safeFetchBuffer,
     log = () => {},
   } = ctx;
 
@@ -285,7 +286,7 @@ export function createMediaPipeline(ctx) {
     const tryUrls = async () => {
       for (const url of urls) {
         try {
-          const fetched = await safeFetchBuffer(url, limitBytes, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+          const fetched = await fetchBuffer(url, limitBytes, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
           const accepted = acceptImageBuffer(fetched.buffer, `${label} URL `);
           if (accepted) return { ...accepted, mimeType: accepted.mimeType || mimeFromUrl(url) };
           failures.push(`${url} 不是有效图片`);
@@ -314,7 +315,7 @@ export function createMediaPipeline(ctx) {
         }
         if (obj.url) {
           try {
-            const fetched = await safeFetchBuffer(String(obj.url), limitBytes, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+            const fetched = await fetchBuffer(String(obj.url), limitBytes, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
             const accepted = acceptImageBuffer(fetched.buffer, 'get_image URL 图片');
             if (accepted) return { ...accepted, mimeType: accepted.mimeType || mimeFromUrl(obj.url) };
           } catch (error) {

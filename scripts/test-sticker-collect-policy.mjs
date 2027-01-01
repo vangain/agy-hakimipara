@@ -1004,3 +1004,32 @@ test('two simultaneous route uploads share capacity but never refund a successfu
     assert.deepEqual(st.stickerCollectTimes, [100]);
   }
 });
+
+test('same-millisecond previous-turn reservation or commit does not consume next-turn quota', () => {
+  const policy = { enabled: true, maxPerTurn: 1, maxPerMinute: 10, maxPerHour: 100 };
+  const st = { wakeTimes: [500] };
+  // Turn 1 late reservation arrives at t=1000 before Turn 2 wakes in the exact same millisecond.
+  const turn1Res = reserveStickerCollectQuota({ st, policy, isAgentCall: true, now: 1000 });
+  assert.equal(turn1Res.ok, true);
+  // Turn 2 wakes at t=1000 (same millisecond!).
+  st.wakeTimes.push(1000);
+  // While Turn 1 is still pending at t=1000, Turn 2 must still be allowed its own first slot.
+  const turn2Res = reserveStickerCollectQuota({ st, policy, isAgentCall: true, now: 1000 });
+  assert.equal(turn2Res.ok, true);
+  // Turn 2's own reservation must still block a second request in Turn 2.
+  const turn2Blocked = reserveStickerCollectQuota({ st, policy, isAgentCall: true, now: 1000 });
+  assert.equal(turn2Blocked.ok, false);
+  assert.equal(turn2Blocked.status, 429);
+  // Commit Turn 1 (ts=1000) and release Turn 2; Turn 2 still has 0 committed slots for its turn.
+  assert.equal(turn1Res.commit().recorded, true);
+  turn2Res.release();
+  const turn2AfterTurn1Commit = reserveStickerCollectQuota({ st, policy, isAgentCall: true, now: 1000 });
+  assert.equal(turn2AfterTurn1Commit.ok, true);
+  assert.equal(turn2AfterTurn1Commit.commit().recorded, true);
+  // Now Turn 2 has committed 1 slot -> Turn 2 blocked, and minute window sees both (2 total).
+  assert.equal(reserveStickerCollectQuota({ st, policy, isAgentCall: true, now: 1000 }).status, 429);
+  assert.deepEqual(st.stickerCollectTimes, [1000, 1000]);
+  const minuteStrict = { enabled: true, maxPerTurn: 5, maxPerMinute: 2, maxPerHour: 100 };
+  st.wakeTimes.push(1001);
+  assert.equal(reserveStickerCollectQuota({ st, policy: minuteStrict, isAgentCall: true, now: 1001 }).status, 429);
+});

@@ -464,14 +464,27 @@ test('explicit WeChat bypasses QQ sync and upload, forwards session context and 
 test('WeChat media reads get_image without generating a QQ CDN candidate', async () => {
   const { createMediaPipeline } = await import('../src/bridge/media-pipeline.js');
   const key = 'wechat:private:202';
+  const qqKey = 'qq:private:202';
   const requests = [];
+  const fetchedUrls = [];
   const pipeline = createMediaPipeline({
     getCfg: () => ({}),
+    fetchBuffer: async (url) => {
+      fetchedUrls.push(url);
+      throw new Error('unexpected url fetch');
+    },
     getBotForMedia: (_, opts) => ({
       getImage: async ({ file }) => { requests.push([opts.sessionKey, file]); return { data: JPG_OTHER.toString('base64') }; },
     }),
   });
-  const result = await pipeline.fetchOneBotImage({ kind: 'sticker', file: 'test.jpg', emojiId: 'a'.repeat(32) }, { sessionKey: key });
+  const media = { kind: 'sticker', file: 'test.jpg', emojiId: 'a'.repeat(32) };
+  const result = await pipeline.fetchOneBotImage(media, { sessionKey: key });
+  assert.deepEqual(fetchedUrls, []);
   assert.deepEqual(requests, [[key, 'test.jpg']]);
   assert.deepEqual(result.buffer, JPG_OTHER);
+
+  const qqResult = await pipeline.fetchOneBotImage(media, { sessionKey: qqKey });
+  assert.ok(fetchedUrls.length > 0 && fetchedUrls.some(u => /gxh\.vip\.qq\.com/i.test(u)));
+  assert.deepEqual(requests[1], [qqKey, 'test.jpg']);
+  assert.deepEqual(qqResult.buffer, JPG_OTHER);
 });

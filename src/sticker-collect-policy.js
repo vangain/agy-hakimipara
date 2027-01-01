@@ -197,8 +197,18 @@ export function evaluateStickerCollectAccess({
 const validTime = t => Number.isFinite(t) && t > 0;
 
 export function resolveLastWakeAt(st) {
-  const wake = Array.isArray(st.wakeTimes) && st.wakeTimes.findLast(validTime);
-  return wake || Math.max(0, ...[st.lastWakeAt, st.wakeConfig?.lastWakeAt].filter(validTime));
+  const wake = Array.isArray(st?.wakeTimes) && st.wakeTimes.findLast(validTime);
+  return wake || Math.max(0, ...[st?.lastWakeAt, st?.wakeConfig?.lastWakeAt].filter(validTime));
+}
+
+export function resolveTurnId(st) {
+  if (Array.isArray(st?.wakeTimes)) {
+    for (let i = st.wakeTimes.length - 1; i >= 0; i -= 1) {
+      if (validTime(st.wakeTimes[i])) return `${st.wakeTimes[i]}#${i}`;
+    }
+  }
+  const fallback = Math.max(0, ...[st?.lastWakeAt, st?.wakeConfig?.lastWakeAt].filter(validTime));
+  return fallback ? `fallback:${fallback}` : '';
 }
 
 export function normalizeStickerCollectTimes(times) {
@@ -207,18 +217,31 @@ export function normalizeStickerCollectTimes(times) {
     : [];
 }
 
-// 在途上传只绑定原会话对象；同毫秒请求也各自持有独立 token。
+// 在途上传和轮次归属只绑定原会话对象；同毫秒请求各自持有独立 token，并按轮次标识隔离单轮额度。
 const pendingByState = new WeakMap();
+const committedByState = new WeakMap();
 
-export function reserveStickerCollectQuota({ st, policy, isAgentCall, now = Date.now() }) {
+function buildQuotaRecords(st, pending) {
+  const persisted = normalizeStickerCollectTimes(st.stickerCollectTimes);
+  const pool = [...(committedByState.get(st) ?? [])];
+  const records = persisted.map((ts) => {
+    const idx = pool.findIndex((entry) => entry.ts === ts);
+    return idx >= 0 ? pool.splice(idx, 1)[0] : { ts, turnId: null };
+  });
+  for (const token of pending) records.push({ ts: token.ts, turnId: token.turnId });
+  return records;
+}
+
+export function reserveStickerCollectQuota({ st, policy, isAgentCall, now = Date.now(), turnId } = {}) {
   if (policy.enabled === false) return { ok: false, status: 403, error: 'AI 收藏表情功能已在当前会话关闭' };
   if (!isAgentCall) return { ok: true, commit() {}, release() {} };
   const pending = pendingByState.get(st) ?? new Set();
-  const times = normalizeStickerCollectTimes(st.stickerCollectTimes);
-  for (const token of pending) times.push(token.ts);
-  const quota = checkStickerCollectQuota(policy, { now, stickerCollectTimes: times, lastWakeAt: resolveLastWakeAt(st) });
+  const wake = resolveLastWakeAt(st);
+  const activeTurnId = turnId != null && turnId !== '' ? String(turnId) : resolveTurnId(st);
+  const records = buildQuotaRecords(st, pending);
+  const quota = checkStickerCollectQuota(policy, { now, lastWakeAt: wake, turnId: activeTurnId, records });
   if (!quota.ok) return quota;
-  const token = { ts: now };
+  const token = { ts: now, turnId: activeTurnId || 'unscoped' };
   pending.add(token);
   pendingByState.set(st, pending);
   return {
@@ -227,6 +250,11 @@ export function reserveStickerCollectQuota({ st, policy, isAgentCall, now = Date
       if (!pending.delete(token) || deduplicated || isStateActive === false) return { recorded: false };
       const history = Array.isArray(st.stickerCollectTimes) ? st.stickerCollectTimes : [];
       st.stickerCollectTimes = normalizeStickerCollectTimes([...history, token.ts]);
+      const committed = [...(committedByState.get(st) ?? []), { ts: token.ts, turnId: token.turnId }]
+        .filter((e) => validTime(e.ts))
+        .sort((a, b) => a.ts - b.ts)
+        .slice(-STICKER_COLLECT_LIMIT_BOUNDS.maxPerHour.max);
+      committedByState.set(st, committed);
       return { recorded: true };
     },
     release() { pending.delete(token); },
@@ -234,20 +262,27 @@ export function reserveStickerCollectQuota({ st, policy, isAgentCall, now = Date
 }
 
 export function checkStickerCollectQuota(policy, {
-  isAgentCall = true, stickerCollectTimes = [], lastWakeAt = 0, now = Date.now(),
+  isAgentCall = true, stickerCollectTimes = [], lastWakeAt = 0, now = Date.now(), turnId = '', records = null,
 } = {}) {
   if (policy.enabled === false) return { ok: false, status: 403, error: 'AI 收藏表情功能已在当前会话关闭' };
   if (!isAgentCall) return { ok: true };
   const { maxPerTurn, maxPerMinute, maxPerHour } = policy;
-  const times = Array.isArray(stickerCollectTimes) ? stickerCollectTimes : [];
   const wake = Number(lastWakeAt);
-  if (maxPerTurn > 0 && wake > 0 && times.filter(t => t >= wake).length >= maxPerTurn) {
-    return { ok: false, status: 429, error: `本轮最多收藏 ${maxPerTurn} 张表情，请下一轮再偷图` };
+  const items = Array.isArray(records)
+    ? records
+    : (Array.isArray(stickerCollectTimes) ? stickerCollectTimes : []).map((ts) => ({ ts, turnId: null }));
+  if (maxPerTurn > 0 && (turnId || wake > 0)) {
+    const turnCount = items.filter((e) => (
+      turnId && e.turnId != null ? e.turnId === turnId : (wake > 0 && e.ts >= wake)
+    )).length;
+    if (turnCount >= maxPerTurn) {
+      return { ok: false, status: 429, error: `本轮最多收藏 ${maxPerTurn} 张表情，请下一轮再偷图` };
+    }
   }
-  if (maxPerMinute > 0 && times.filter(t => now - t < 60000).length >= maxPerMinute) {
+  if (maxPerMinute > 0 && items.filter((e) => now - e.ts < 60000).length >= maxPerMinute) {
     return { ok: false, status: 429, error: `收藏表情太频繁了（每分钟上限 ${maxPerMinute} 张），请过一会儿再偷图` };
   }
-  if (maxPerHour > 0 && times.filter(t => now - t < 3_600_000).length >= maxPerHour) {
+  if (maxPerHour > 0 && items.filter((e) => now - e.ts < 3_600_000).length >= maxPerHour) {
     return { ok: false, status: 429, error: `收藏表情太频繁了（每小时上限 ${maxPerHour} 张），请过一会儿再偷图` };
   }
   return { ok: true };
