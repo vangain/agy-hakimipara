@@ -2,6 +2,7 @@ import { fileURLToPath as __shimFileUrl } from 'node:url';
 import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
 import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
 __installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
 import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,7 +12,7 @@ import test from 'node:test';
 
 test('overview reuses unchanged panels and refreshes only changed rows or remounted nodes', async () => {
   const { runInNewContext } = await import('node:vm');
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'public/views/overview-dashboard.js'), 'utf8');
+  const src = readConsoleViewSource('overview-dashboard');
   let created = 0;
   const node = () => ({
     children: [], style: {}, get firstChild() { return this.children[0]; },
@@ -160,6 +161,7 @@ function buildEndToEndPromptPipeline({ key = 'qq:group:952700', hooks = null, pr
     sessions: {
       prompt: async (payload) => {
         const txt = payload?.content?.[0]?.text || '';
+        hooks?.capturePayload?.(payload);
         timings.push(payload.wakeTiming);
         dispatchedPrompts.push(txt);
         guidedWakes.push(payload.guidedWake === true);
@@ -262,7 +264,8 @@ function buildEndToEndPromptPipeline({ key = 'qq:group:952700', hooks = null, pr
     ownerProactiveScheduler: { getOwnerProactiveSchedule: () => ({}) },
     seenMessageIds: new Set(),
     selfRefShownSessions: new Set(),
-    activeTurnReadOnlyLeases: new Map(),
+    botPermissions: hooks?.botPermissions,
+    activeTurnReadOnlyLeases: hooks?.leases ?? new Map(),
     hostLookupUsedKeys: new Set(),
     pendingFactCheckByKey: new Map(),
     pendingNcmEventByKey: new Map(),
@@ -388,7 +391,10 @@ function buildEndToEndPromptPipeline({ key = 'qq:group:952700', hooks = null, pr
     getSocialV2State: () => st,
     compressPrivateSessionSummaryV2: async () => '',
     extractContextQueryV2: (s) => (s.unread || []).map((m) => m.plain).join(' '),
-    buildWakePromptV2: (k, r, o) => scheduler.buildWakePromptV2(k, r, o),
+    buildWakePromptV2: (k, r, o) => {
+      hooks?.beforeWakePrompt?.(o);
+      return scheduler.buildWakePromptV2(k, r, o);
+    },
     buildWakeSnapshotV2: (k, o) => snapRuntime.buildWakeSnapshotV2(k, o),
     preCacheWakeSnapshotImages: async (_k, _snap, opts) => {
       budgets.images.push(opts.timeoutMs);
@@ -1619,7 +1625,7 @@ test('换新时去掉快照已有的接力原文，时间与黑话移到角色�
 test('极速抽屉：QQ 简单问句默认关闭，只保存本项，后端未确认时回滚', async () => {
   const { runInNewContext } = await import('node:vm');
   const html = assembleConsoleTemplate(path.join(REPO_ROOT, 'public', 'console.html'));
-  const router = (fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'router.js'), 'utf8') + '\n' + fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'overview-dashboard.js'), 'utf8'));
+  const router = readConsoleViewSource('router');
   const controls = new Map();
   for (const [tag, key] of html.matchAll(/<input [^>]*data-cls-fp="([^"]+)"[^>]*>/g)) {
     controls.set(key, {
@@ -1906,5 +1912,66 @@ test('轻量模型仅接收配置启用的简单私聊', async () => {
     env.pushIncoming(6, '好友', text);
     await env.queueRuntime.deliverPromptNow(env.key, '', { wakeReason: 'private' });
     assert.deepEqual(env.quickModels, [expected], text);
+  }
+});
+
+test('sticker wake uses displayed rows only, respects permissions and keeps explicit note leases', () => {
+  const leases = new Map();
+  const hooks = { leases, botPermissions: { evaluate: () => ({ allowed: true }) } };
+  const { key, scheduler, cfg, st } = buildEndToEndPromptPipeline({ key: 'qq:group:101', hooks });
+  const shownRows = ['image', 'sticker', 'face'].map((kind, i) => ({ messageId: i + 1, media: [{ kind }] }));
+  st.unread[0].media = [{ kind: 'image' }];
+  cfg.socialV2.sticker.collect = { maxPerTurn: 3 };
+  const meta = {};
+  const build = (rows, externalTurn = false) => scheduler.buildWakePromptV2(key, 'atMention', {
+    shownRows: rows, externalTurn, dietMeta: meta,
+  });
+  const native = build(shownRows);
+  assert.match(native, /【偷图小提醒】本轮.*messageId=1, 2, 3）/);
+  assert.match(native, /偷图与学习/);
+  assert.equal(meta.collectAllowed, true);
+  assert.ok(leases.get(key).allowedCategories.includes('stickerOp'));
+  assert.doesNotMatch(build([]), /【偷图小提醒】本轮/);
+  assert.match(build(undefined), /【偷图小提醒】本轮.*messageId=106/);
+  assert.doesNotMatch(build(shownRows, true), /偷图与学习|【偷图小提醒】/);
+  assert.ok(leases.get(key).allowedCategories.includes('stickerOp'));
+  hooks.botPermissions.evaluate = () => ({ allowed: false });
+  assert.doesNotMatch(build(shownRows), /偷图与学习|【偷图小提醒】/);
+  assert.equal(meta.collectAllowed, false);
+  hooks.botPermissions.evaluate = () => ({ allowed: true });
+  cfg.socialV2.sticker.collect.group = { enabled: false };
+  st.unread[0].plain = st.unread[0].text = '请写表情备注';
+  assert.doesNotMatch(build(shownRows), /偷图与学习|【偷图小提醒】/);
+  assert.ok(leases.get(key).allowedCategories.includes('stickerOp'));
+});
+
+test('sticker prompt queue excludes a late image, carries trusted ranges, and suppresses external or private nudges', async () => {
+  const { stripNativeCollectHints } = await import('../src/sticker-collect-policy.js');
+  for (const mode of ['native', 'external', 'private', 'blocked']) {
+    let payload;
+    const hooks = {
+      capturePayload: p => { payload = p; },
+      withSlangContext: text => '前缀\n' + text,
+      beforeWakePrompt: () => env.pushIncoming(7, '甲', '[图片]'),
+    };
+    const env = buildEndToEndPromptPipeline({
+      key: mode === 'private' ? 'wechat:private:202' : 'qq:group:101', hooks,
+    });
+    env.cfg.socialV2.sticker.collect = { enabled: mode !== 'blocked' };
+    if (mode === 'private') env.cfg.socialV2.sticker.privateStealHint = false;
+    if (mode === 'external') env.cfg.agy.backendMode = 'openai-compat';
+    env.pushIncoming(6, '甲', '收藏这张 [图片]', { media: [{ kind: 'sticker' }] });
+    await env.queueRuntime.deliverPromptNow(env.key, '', { wakeReason: 'atMention' });
+    assert.equal(payload.collectAllowed, mode !== 'blocked');
+    env.cfg.socialV2.sticker.collect.enabled = false;
+    assert.equal(payload.canCollectSticker(), false);
+    const prompt = payload.content[0].text.trim();
+    if (mode === 'native') {
+      assert.match(prompt, /【偷图小提醒】本轮.*messageId=106）/);
+      assert.ok(payload.collectHints.length);
+      const clean = stripNativeCollectHints(prompt, payload.collectHints);
+      assert.doesNotMatch(clean, /偷图与学习|【偷图小提醒】/);
+      assert.match(clean, /收藏这张/);
+    } else assert.doesNotMatch(prompt, /偷图与学习|【偷图小提醒】/);
   }
 });

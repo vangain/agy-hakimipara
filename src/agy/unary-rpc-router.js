@@ -282,6 +282,9 @@ export function createAgyRpcFacades(client, { slotHeadStartMs }) {
         priority: isBg ? 'background' : (slotHeadStartMs.has(payload.priority) ? payload.priority : 'interactive'),
         enqueuedAt: Date.now(),
         wakeTiming: payload.wakeTiming,
+        collectAllowed: payload.collectAllowed,
+        canCollectSticker: payload.canCollectSticker,
+        collectHints: payload.collectHints,
         guidedWake: payload.guidedWake === true,
         quickProvider: payload.quickProvider || 'openai-compat',
         quickModel: payload.guidedWake === true && !isBg && !lookupContinuation && typeof payload.quickModel === 'string'

@@ -1365,101 +1365,93 @@ document.getElementById('refOutfitSaveBtn')?.addEventListener('click', async fun
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
   const byId = id => document.getElementById(id);
-  const MiB = 1024 * 1024;
-  const configUrl = '/api/socialV2/config';
-  const archiveUrl = '/api/socialV2/generated-image-archive/';
-  const archBtn = byId('studioGenArchiveSaveBtn'), archMsg = byId('studioGenArchiveMsg');
-  const stickerBtn = byId('stickerCollectQualitySaveBtn'), stickerMsg = byId('stickerCollectQualityMsg');
-  const mediaBtn = byId('v2MediaLimitsSaveBtn'), mediaMsg = byId('v2MediaLimitsMsg');
-  const stats = byId('studioGenArchiveStats'), enabled = byId('studioGenArchiveEnabled');
-  const days = byId('studioGenArchiveDays'), hours = byId('studioGenArchiveIntervalH');
-  const edge = byId('stickerCollectMaxEdge'), size = byId('stickerCollectMaxBytesMb');
-  const gifEdge = byId('stickerCollectGifMaxEdge'), gifSize = byId('stickerCollectGifMaxBytesMb');
-  const line = byId('stickerCollectEffectiveLine');
-  const mediaSize = byId('v2MediaMaxBytesMb');
-  const longEdge = byId('v2MediaMaxLongEdge'), frames = byId('v2MediaGifFrames');
-  const loadError = '配置读取失败，重新加载成功前已禁用保存';
-  const busy = new Set();
-  let cfgLoaded = false;
-  let loadId = 0;
+  const on = (el, e, fn) => el?.addEventListener(e, fn);
+  const fields = (p, ids) => ids.split(' ').map(n => byId(p + n));
+  const [arch, am, stats, check, days, hours, prune] = fields('studioGenArchive',
+    'SaveBtn Msg Stats Enabled Days IntervalH PruneBtn');
+  const [qual, qm, edge, size, gif, gifSize, line] = fields('stickerCollect',
+    'QualitySaveBtn QualityMsg MaxEdge MaxBytesMb GifMaxEdge GifMaxBytesMb EffectiveLine');
+  const [media, mm, mb, px, frames] = fields('v2Media', 'LimitsSaveBtn LimitsMsg MaxBytesMb MaxLongEdge GifFrames');
+  const [scope, key, mode, turn, min, hour, apply, clear, msg, summary, list] = fields('stickerCollectLimit',
+    'Scope Key Enabled Turn Min Hour SaveBtn ClearBtn Msg Summary Keys');
 
-  function setLoaded(ok) {
+  const MiB = 1 << 20, url = '/api/socialV2/config', base = '/api/socialV2/generated-image-archive/';
+  const error = '配置读取失败，重新加载成功前已禁用保存';
+  const busy = new Set(), exact = new Map();
+  let cfgLoaded = false, dirty = false, seq = 0, state = {};
+
+  const global = () => !scope?.value || scope.value === 'global';
+  function setLoaded(ok = cfgLoaded) {
     cfgLoaded = ok;
-    for (const btn of [archBtn, stickerBtn, mediaBtn]) {
-      if (btn) btn.disabled = !ok || busy.has(btn);
+    for (const b of [arch, qual, media, apply, prune]) {
+      if (b) b.disabled = busy.has(b) || !ok && b !== prune;
     }
+    for (const el of [scope, key, mode, turn, min, hour]) if (el) el.disabled = busy.has(apply);
+    if (clear) clear.disabled = apply?.disabled || global();
   }
 
-  function setMsg(el, text = '', style = '') {
+  function setMsg(el, t = '', css) {
     if (!el) return;
-    el.textContent = text;
-    el.className = style ? 'meta ' + style : 'meta';
+    el.textContent = t;
+    el.className = css ? 'meta ' + css : 'meta';
   }
 
-  function write(el, value) {
-    if (el && value != null) el.value = String(value);
+  function write(el, v) {
+    if (el && v != null) el.value = String(v);
   }
 
-  const read = el => Number(el?.value || NaN);
-  const positive = n => Number(n) > 0 ? Number(n) : undefined;
-  const clamp = (n, min, max) => Math.min(max, Math.max(min, Math.round(n)));
+  const read = el => +(el?.value || NaN);
+  const pos = n => +n > 0 ? +n : NaN;
+  const clamp = (n, a, b) => Math.min(b, Math.max(a, Math.round(n)));
 
-  // A rounded display can represent several byte counts. Only reuse it until the first edit.
-  const exactBytes = new Map();
-  for (const el of [size, gifSize, mediaSize]) {
-    el?.addEventListener('input', () => exactBytes.delete(el));
+  // Preserve the exact threshold until the first edit, even when its display rounds.
+  for (const el of [size, gifSize, mb]) on(el, 'input', () => exact.delete(el));
+
+  function show(el, n) {
+    const t = String(+(n / MiB).toFixed(4));
+    if (el) exact.set(el, { t, n });
+    write(el, t);
+    return t;
   }
 
-  function formatStickerCollectMb(bytes) {
-    return String(Number((bytes / MiB).toFixed(4)));
+  function bytes(el) {
+    const c = exact.get(el);
+    if (c && String(el.value).trim() === c.t) return c.n;
+    return el === mb ? clamp(read(el) || 8, 1, 20) * MiB : Math.round(read(el) * MiB);
   }
 
-  function showBytes(el, bytes) {
-    const text = formatStickerCollectMb(bytes);
-    if (el) exactBytes.set(el, { text, bytes });
-    write(el, text);
-    return text;
+  function fmt(n) {
+    return n >= MiB ? (n / MiB).toFixed(2) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : (+n || 0) + ' B';
   }
 
-  function readBytes(el, media = false) {
-    const cached = exactBytes.get(el);
-    if (cached && String(el?.value ?? '').trim() === cached.text) return cached.bytes;
-    return media ? clamp(read(el) || 8, 1, 20) * MiB : Math.round(read(el) * MiB);
-  }
-
-  function fmtBytes(n) {
-    if (n >= MiB) return (n / MiB).toFixed(2) + ' MB';
-    return n >= 1024 ? Math.round(n / 1024) + ' KB' : (Number(n) || 0) + ' B';
-  }
-
-  function renderStats(s) {
+  function render(s) {
     if (!stats || !s) return;
-    const time = Number(s.lastCleanupAt);
-    const last = time ? new Date(time).toLocaleString('zh-CN', { hour12: false }) : '尚未执行';
-    stats.textContent = `当前已归档 ${Number(s.count) || 0} 张生成图 · 占用 ${fmtBytes(s.totalBytes)} · 保留期 ${Number(s.retentionDays) || 30} 天 · 上次清理：${last}`;
+    const t = +s.lastCleanupAt;
+    const last = t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '尚未执行';
+    stats.textContent = `当前已归档 ${+s.count || 0} 张生成图 · 占用 ${fmt(s.totalBytes)} · 保留期 ${+s.retentionDays || 30} 天 · 上次清理：${last}`;
   }
 
-  function syncArchiveInputs(a) {
-    if (enabled) enabled.checked = a.enabled !== false;
+  function sync(a) {
+    if (check) check.checked = a.enabled !== false;
     write(days, a.retentionDays);
     write(hours, a.cleanupIntervalHours);
   }
 
-  async function loadGenImgArchiveStatus({ syncInputs = true } = {}) {
+  async function status({ syncInputs = true } = {}) {
     if (!stats) return;
-    const id = loadId;
+    const id = seq;
     try {
-      const r = await api(archiveUrl + 'status');
-      if (!r?.ok || id !== loadId) return;
-      if (syncInputs && cfgLoaded) syncArchiveInputs(r);
-      renderStats(r);
+      const r = await api(base + 'status');
+      if (!r?.ok || id !== seq) return;
+      if (syncInputs && cfgLoaded) sync(r);
+      render(r);
     } catch {}
   }
 
-  function stickerLimits(s, loading = false) {
-    function limit(n, min, max, fallback) {
-      if (loading) n = positive(n);
-      return Number.isFinite(n) ? clamp(n, min, max) : fallback;
+  function limits(s, loading) {
+    function limit(n, a, b, d) {
+      if (loading) n = pos(n);
+      return Number.isFinite(n) ? clamp(n, a, b) : d;
     }
     const maxBytes = limit(s.maxBytes, 65536, 6 * MiB, 2 * MiB);
     return {
@@ -1471,152 +1463,230 @@ document.getElementById('refOutfitSaveBtn')?.addEventListener('click', async fun
   }
 
   function renderStickerCollectEffective(s) {
-    write(edge, s.maxEdge);
-    write(gifEdge, s.gifMaxEdge);
-    const mb = showBytes(size, s.maxBytes);
-    const gifMb = showBytes(gifSize, s.gifMaxBytes);
-    const rule = (px, max, target) =>
-      `≤ ${Math.min(max, Math.round(px * 1.5))}px 且 ≤ ${target}MB 直存（超限按 ${px}px，压缩目标 ${target}MB）`;
-    setMsg(line, `当前生效：静图 ${rule(s.maxEdge, 7680, mb)} · 动图 ${rule(s.gifMaxEdge, 3840, gifMb)}；压缩失败或 ffmpeg 不可用时可能兜底保留超目标原图`, 'u-mt-6');
-    return `静图 ${s.maxEdge}px/${mb}MB · 动图 ${s.gifMaxEdge}px/${gifMb}MB`;
+    const x = s.maxEdge, y = s.gifMaxEdge;
+    write(edge, x);
+    write(gif, y);
+    const a = show(size, s.maxBytes), b = show(gifSize, s.gifMaxBytes);
+    const rule = (p, m, t) =>
+      `≤ ${Math.min(m, Math.round(p * 1.5))}px 且 ≤ ${t}MB 直存（超限按 ${p}px，压缩目标 ${t}MB）`;
+    setMsg(line, `当前生效：静图 ${rule(x, 7680, a)} · 动图 ${rule(y, 3840, b)}；压缩失败或 ffmpeg 不可用时可能兜底保留超目标原图`, 'u-mt-6');
+    return `静图 ${x}px/${a}MB · 动图 ${y}px/${b}MB`;
   }
 
-  function syncMediaInputs(m, saved = false) {
-    const mb = showBytes(mediaSize, m.maxBytes);
-    write(longEdge, m.maxLongEdge);
+  function syncMedia(m, saved) {
+    const n = show(mb, m.maxBytes);
+    write(px, m.maxLongEdge);
     write(frames, m.gifFrames);
-    const text = `收图上限 ${mb} MB · 看图长边 ${m.maxLongEdge}px · 动图 ${m.gifFrames} 帧`;
-    if (saved) success(mediaMsg, '已热生效：' + text, `图片与媒体限制已保存（收图上限 ${mb} MB）`);
-    else setMsg(mediaMsg, '当前生效：' + text);
+    const t = `收图上限 ${n} MB · 看图长边 ${m.maxLongEdge}px · 动图 ${m.gifFrames} 帧`;
+    if (saved) success(mm, '已热生效：' + t, `图片与媒体限制已保存（收图上限 ${n} MB）`);
+    else setMsg(mm, '当前生效：' + t);
   }
 
-  async function loadMediaAndStickerQualityConfig() {
-    if (!byId('stickerCollectQualityBox') && !byId('section-media-limits') && !byId('studioGenImgArchiveDetails')) return;
-    const id = ++loadId;
-    setLoaded(false);
+  const collect = c => c.sticker?.collect;
+  async function load() {
+    if (busy.has(apply) || !qual && !media && !stats && !scope) return;
+    const id = ++seq;
     let r;
-    let errText = '';
     try {
-      r = await api(configUrl);
-    } catch (err) {
-      errText = err?.message ?? String(err || '');
+      r = await api(url);
+    } catch (e) {
+      r = { error: e?.message ?? e };
     }
-    if (id !== loadId) return;
-    if (!r?.ok || !r.config || typeof r.config !== 'object' || Array.isArray(r.config)) {
-      const detail = r?.error || errText;
-      const msg = detail ? `${loadError}（${detail}）` : loadError;
-      setMsg(line, msg, 'u-mt-6 err');
-      for (const el of [stickerMsg, mediaMsg, archMsg]) setMsg(el, msg, 'err');
+    if (id !== seq) return;
+    const c = r?.config;
+    if (!r?.ok || !c || typeof c !== 'object' || Array.isArray(c)) {
+      setLoaded(false);
+      const t = error + (r?.error ? '（' + r.error + '）' : '');
+      setMsg(line, t, 'u-mt-6 err');
+      for (const el of [qm, mm, am, msg]) setMsg(el, t, 'err');
     } else {
-      const s = r.config.sticker?.collect || {};
-      const m = r.config.media || {};
-      const a = m.generatedImageArchive || {};
-      setMsg(stickerMsg);
-      setMsg(archMsg);
-      renderStickerCollectEffective(stickerLimits(s, true));
-      syncMediaInputs({
-        maxBytes: positive(m.maxBytes) ?? 8 * MiB,
-        maxLongEdge: positive(m.maxLongEdge) ?? 1280,
-        gifFrames: positive(m.gifFrames) ?? 6,
+      const s = collect(c) || {}, m = c.media || {}, a = m.generatedImageArchive || {};
+      setMsg(qm);
+      setMsg(am);
+      renderStickerCollectEffective(limits(s, true));
+      syncMedia({
+        maxBytes: pos(m.maxBytes) || 8 * MiB,
+        maxLongEdge: pos(m.maxLongEdge) || 1280,
+        gifFrames: pos(m.gifFrames) || 6,
       });
-      syncArchiveInputs({
+      sync({
         enabled: a.enabled,
-        retentionDays: positive(a.retentionDays) ?? 30,
-        cleanupIntervalHours: positive(a.cleanupIntervalHours) ?? 24,
+        retentionDays: pos(a.retentionDays) || 30,
+        cleanupIntervalHours: pos(a.cleanupIntervalHours) || 24,
       });
       setLoaded(true);
+      refresh(s);
     }
-    await loadGenImgArchiveStatus({ syncInputs: cfgLoaded });
+    await status();
   }
 
-  function runBtn(btn, msg, task, prune = false) {
-    btn?.addEventListener('click', async () => {
-      if (!prune && !cfgLoaded) return setMsg(msg, loadError, 'err');
-      if (btn.disabled) return;
-      busy.add(btn);
-      btn.disabled = true;
-      setMsg(msg, prune ? '清理中…' : '保存中…');
+  function runBtn(b, el, task) {
+    on(b, 'click', async () => {
+      // 限额保存与清除共用一把锁。
+      const free = b === prune, lock = b === clear ? apply : b;
+      if (!free && !cfgLoaded) return setMsg(el, error, 'err');
+      if (b.disabled || busy.has(lock) || b === clear && global()) return;
+      if (lock === apply) seq++;
+      busy.add(lock);
+      setLoaded();
+      setMsg(el, free ? '清理中…' : '保存中…');
       try {
         await task();
-      } catch (err) {
-        setMsg(msg, '❌ ' + (err?.message ?? err), 'err');
+      } catch (e) {
+        setMsg(el, '❌ ' + (e?.message ?? e), 'err');
       } finally {
-        busy.delete(btn);
-        btn.disabled = !prune && !cfgLoaded;
+        busy.delete(lock);
+        setLoaded();
       }
     });
   }
 
-  function success(el, text, toast) {
-    setMsg(el, '✅ ' + text, 'ok');
+  function success(el, t, toast) {
+    setMsg(el, '✅ ' + t, 'ok');
     if (typeof showConsoleToast === 'function') showConsoleToast('✅ ' + toast);
   }
 
-  // The server may echo only some fields. Keep submitted values for the rest.
+  // Honor the full limits response, even if it also updates other scopes.
+  // Quality, media and archive forms accept partial echoes of their own fields.
   async function save(body, pick) {
-    const r = await api(configUrl, 'POST', body);
+    const r = await api(url, 'POST', body);
     if (!r?.ok) throw new Error(r?.error || '保存失败');
-    loadId += 1;
+    seq++;
     setLoaded(true);
-    const saved = { ...pick(body) };
-    const echo = pick(r.config || {});
-    for (const key of Object.keys(saved)) saved[key] = echo?.[key] ?? saved[key];
-    return saved;
+    const c = r.config || {};
+    if (!pick) {
+      const s = collect(c);
+      if (!s || typeof s !== 'object' || Array.isArray(s)) throw Error('缺少限额回显');
+      dirty = false;
+      return s;
+    }
+    const s = { ...pick(body) }, echo = pick(c);
+    for (const k in s) s[k] = echo?.[k] ?? s[k];
+    return s;
   }
 
   setLoaded(false);
-  runBtn(archBtn, archMsg, async () => {
-    const generatedImageArchive = {
-      enabled: enabled?.checked !== false,
+  runBtn(arch, am, async () => {
+    const a = await save({ media: { generatedImageArchive: {
+      enabled: check?.checked !== false,
       retentionDays: clamp(read(days) || 30, 1, 365),
       cleanupIntervalHours: clamp(read(hours) || 24, 1, 168),
-    };
-    const a = await save({ media: { generatedImageArchive } }, c => c.media?.generatedImageArchive);
-    syncArchiveInputs(a);
-    success(archMsg, `已保存（${a.enabled ? '开启' : '关闭'} · 保留 ${a.retentionDays} 天）`, '生成图归档设置已保存并热生效');
-    await loadGenImgArchiveStatus({ syncInputs: false });
+    } } }, c => c.media?.generatedImageArchive);
+    sync(a);
+    success(am, `已保存（${a.enabled ? '开启' : '关闭'} · 保留 ${a.retentionDays} 天）`, '生成图归档设置已保存并热生效');
+    await status({ syncInputs: false });
   });
 
-  runBtn(byId('studioGenArchivePruneBtn'), archMsg, async () => {
-    const r = await api(archiveUrl + 'prune', 'POST', {});
+  runBtn(prune, am, async () => {
+    const r = await api(base + 'prune', 'POST', {});
     if (!r?.ok) throw new Error(r?.error || '清理失败');
-    const count = (Number(r.removed) || 0) + (Number(r.removedOrphans) || 0);
-    renderStats(r.stats);
-    success(archMsg, count > 0 ? `已清理 ${count} 张超期图，释放 ${fmtBytes(r.freedBytes)}`
-      : '检查完成，暂无超过保留期的图片', '生成图归档清理检查完成');
-  }, true);
-
-  runBtn(stickerBtn, stickerMsg, async () => {
-    const raw = {
-      maxEdge: read(edge),
-      maxBytes: readBytes(size),
-      gifMaxEdge: read(gifEdge),
-      gifMaxBytes: readBytes(gifSize),
-    };
-    const saved = await save({ sticker: { collect: stickerLimits(raw) } }, c => c.sticker?.collect);
-    const summary = renderStickerCollectEffective(saved);
-    const adjusted = Object.keys(raw).some(key => raw[key] !== saved[key]);
-    success(stickerMsg, `已保存（${summary}）` + (adjusted ? '，超范围项已自动收敛' : ''), '收藏表情画质上限已保存并热生效');
+    const n = (+r.removed || 0) + (+r.removedOrphans || 0);
+    render(r.stats);
+    success(am, n > 0 ? `已清理 ${n} 张超期图，释放 ${fmt(r.freedBytes)}` : '检查完成，暂无超过保留期的图片', '生成图归档清理完成');
   });
 
-  runBtn(mediaBtn, mediaMsg, async () => {
-    const media = {
-      maxBytes: readBytes(mediaSize, true),
-      maxLongEdge: clamp(read(longEdge) || 1280, 256, 2048),
+  runBtn(qual, qm, async () => {
+    const raw = { maxEdge: read(edge), maxBytes: bytes(size), gifMaxEdge: read(gif), gifMaxBytes: bytes(gifSize) };
+    const saved = await save({ sticker: { collect: limits(raw) } }, collect);
+    const t = renderStickerCollectEffective(saved);
+    const changed = Object.keys(raw).some(k => raw[k] !== saved[k]);
+    success(qm, `已保存（${t}）` + (changed ? '，超范围项已自动收敛' : ''), '收藏表情画质上限已保存并热生效');
+  });
+
+  runBtn(media, mm, async () => {
+    syncMedia(await save({ media: {
+      maxBytes: bytes(mb),
+      maxLongEdge: clamp(read(px) || 1280, 256, 2048),
       gifFrames: clamp(read(frames) || 6, 2, 9),
-    };
-    syncMediaInputs(await save({ media }, c => c.media), true);
+    } }, c => c.media), true);
   });
 
-  window.loadMediaAndStickerQualityConfig = loadMediaAndStickerQualityConfig;
-  window.loadGenImgArchiveStatus = loadGenImgArchiveStatus;
+  // Field, input, maximum, global default, summary label.
+  const caps = [
+    ['maxPerTurn', turn, 30, 1, '单轮'],
+    ['maxPerMinute', min, 120, 2, '每分'],
+    ['maxPerHour', hour, 1000, 10, '每时'],
+  ];
+  const session = () => scope.value === 'session';
+  const normKey = () => String(key?.value ?? '').trim().toLowerCase().replace(/:0+(\d+)$/, ':$1');
+  function edit() {
+    dirty = false;
+    if (mode.options) mode.options[0].disabled = global();
+    key.hidden = !session();
+    setLoaded();
+    if (!cfgLoaded) return;
+    setMsg(msg);
+    const r = (global() ? state : session() ? state.sessionOverrides?.[normKey()] : state[scope.value]) || {};
+    mode.value = r.enabled == null ? 'inherit' : r.enabled ? 'on' : 'off';
+    for (const [f, el] of caps) write(el, r[f] ?? '');
+  }
 
-  document.addEventListener('click', ev => {
-    if (ev.target?.closest?.('[data-view="operations"], [data-view="persona"], [data-jump-target="section-maintenance"], [data-persona-tab="studio"], [data-persona-tab="stickers"]')) {
-      setTimeout(loadMediaAndStickerQualityConfig, 60);
+  function refresh(s) {
+    if (!scope) return;
+    state = { enabled: true, ...s };
+    for (const [k,,, d] of caps) state[k] ??= d;
+    if (!dirty) edit();
+    const rows = [];
+    function add(name, r) {
+      if (!r) return;
+      const p = r.enabled == null ? [] : [r.enabled ? '允许' : '禁止'];
+      for (const [k,,,, label] of caps) if (r[k] != null) p.push(label + (r[k] || '不限'));
+      rows.push(name + '：' + p.join('/'));
     }
+    add('全局', state);
+    add('群聊', s.group);
+    add('私聊默认', s.private);
+    add('主人私聊', s.ownerPrivate);
+    list?.replaceChildren?.();
+    let count = 0;
+    for (const [k, r] of Object.entries(s.sessionOverrides || {})) {
+      if (++count <= 6) add(k, r);
+      list?.append?.(new Option(k));
+    }
+    if (count > 6) rows.push('+其余 ' + (count - 6) + ' 条');
+    summary.textContent = rows.join(' ｜ ');
+  }
+
+  for (const el of [mode, turn, min, hour]) on(el, 'input', () => dirty = true);
+  on(mode, 'change', () => dirty = true);
+  on(scope, 'change', edit);
+  on(key, 'input', edit);
+  on(key, 'change', edit);
+  for (const b of [apply, clear]) runBtn(b, msg, async () => {
+    const g = global();
+    if (g && mode.value === 'inherit') throw Error('全局不可继承');
+    let r = {};
+    if (b === apply) {
+      if (mode.value !== 'inherit') r.enabled = mode.value !== 'off';
+      for (const [k, el, max, d] of caps) {
+        const t = String(el?.value ?? '').trim();
+        if (el.validity?.badInput || t && (!/^\d+(?:\.\d+)?$/.test(t) || !Number.isFinite(+t))) throw Error('限额须为非负十进制数');
+        if (t) r[k] = /[1-9]/.test(t) ? clamp(+t, 1, max) : 0;
+        else if (g) r[k] = d;
+      }
+    }
+    if (!Object.keys(r).length) r = null;
+    let patch = g ? r : { [scope.value]: r };
+    if (session()) {
+      const k = normKey();
+      const m = /^(?:qq|wechat):(?:group|private):([1-9]\d*)$/.exec(k);
+      if (!m || !Number.isSafeInteger(+m[1])) throw Error('会话键无效');
+      write(key, k);
+      patch = { sessionOverridePatch: { [k]: r } };
+    }
+    refresh(await save({ sticker: { collect: patch } }));
+    setMsg(msg, '已保存', 'ok');
   });
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadMediaAndStickerQualityConfig);
-  else void loadMediaAndStickerQualityConfig();
+  window.loadMediaAndStickerQualityConfig = load;
+  window.loadGenImgArchiveStatus = status;
+
+  on(document, 'click', e => {
+    const d = (e.target?.dataset?.target === 'section-sticker-ops' || e.target?.closest?.('[data-target="section-sticker-ops"]')) && scope?.closest?.('details');
+    if (d) d.open = true;
+    if (e.target?.closest?.('[data-view="operations"],[data-view="persona"],[data-jump-target="section-maintenance"],[data-persona-tab="studio"],[data-persona-tab="stickers"]')) setTimeout(load, 60);
+  });
+
+  if (document.readyState === 'loading') on(document, 'DOMContentLoaded', load);
+  else void load();
 })();

@@ -1,3 +1,4 @@
+import { normalizeStickerCollectConfig, sanitizeStickerPreset } from '../sticker-collect-policy.js';
 import { imageLimitDefaults } from '../image-send-limits.js';
 import { performanceOptions } from '../turn-performance.js';
 
@@ -551,6 +552,7 @@ export function createConfigAndTokenGuard({
           sendProbability: 1,
           collect: {
             enabled: true,
+            maxPerTurn: 1,
             maxPerMinute: 2,
             maxPerHour: 10,
             maxRemarkChars: 20,
@@ -843,6 +845,10 @@ export function createConfigAndTokenGuard({
     };
     cfg.socialV2.voice.ffmpegPath = normalizeFfmpegPathInput(cfg.socialV2.voice.ffmpegPath);
 
+    cfg.socialV2.customPreset = sanitizeStickerPreset(cfg.socialV2.customPreset);
+    if (Array.isArray(cfg.socialV2.customPresets)) {
+      cfg.socialV2.customPresets = cfg.socialV2.customPresets.map(sanitizeStickerPreset).filter(Boolean);
+    }
     cfg.socialV2.sticker = {
       enabled: true,
       includeBuiltinStickers: true,
@@ -852,21 +858,10 @@ export function createConfigAndTokenGuard({
       includeInPrompt: true,
       promptMaxStickers: 8,
       sendProbability: 1,
-      collect: {
-        enabled: true,
-        maxPerMinute: 2,
-        maxPerHour: 10,
-        maxRemarkChars: 20,
-        ...((cfg.socialV2?.sticker?.collect) ?? {}),
-      },
       ...(cfg.socialV2?.sticker ?? {}),
-      collect: {
-        enabled: true,
-        maxPerMinute: 2,
-        maxPerHour: 10,
-        maxRemarkChars: 20,
-        ...((cfg.socialV2?.sticker?.collect) ?? {}),
-      },
+      collect: normalizeStickerCollectConfig(cfg.socialV2?.sticker?.collect, {
+        enabled: true, maxPerTurn: 1, maxPerMinute: 2, maxPerHour: 10, maxRemarkChars: 20,
+      }, { onWarning: message => log?.(message) }),
     };
     cfg.socialV2.sticker.disabledPacks = normalizeDisabledPacks(cfg.socialV2.sticker.disabledPacks);
     cfg.socialV2.sticker.sendProbability = normalizeStickerSendProbability(cfg.socialV2.sticker.sendProbability, 1);

@@ -54,6 +54,7 @@ import {
   normalizeDisabledPacks,
   normalizeStickerSendProbability,
 } from '../sticker-lib.js';
+import { applyStickerCollectConfigPatch } from '../sticker-collect-policy.js';
 import {
   DEFAULT_KAOMOJI_CONFIG,
   normalizeKaomojiConfig,
@@ -164,6 +165,7 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       };
       const outConfig = maskV2({
         ...(ctx.cfg.socialV2 ?? {}),
+        customPreset: stripNestedPresetFieldsFromSnapshot(ctx.cfg.socialV2?.customPreset),
         customPresets: resolveNormalizedCustomPresets(ctx.cfg.socialV2, null),
       });
       sendJson({ ok: true, config: outConfig, maxConcurrentTurns, slang, wakeHourly });
@@ -184,6 +186,10 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       // 用它兜底才和真正生效的设置一致（也就不会再出现"文件里没有 → 保存一次就变了"）。
       const fileV2 = isPlainObj(file.socialV2) ? file.socialV2 : null;
       const current = mergeBaseSocialV2(ctx.cfg.socialV2, fileV2);
+      // 任何热更新、定时器或写盘之前完成严格校验。旧客户端的非对象 collect 仍按忽略处理。
+      const checked = isPlainObj(body.sticker?.collect)
+        ? applyStickerCollectConfigPatch(body.sticker.collect, current.sticker?.collect) : null;
+      if (checked && !checked.ok) { sendJson({ ok: false, error: checked.error }, checked.status); return true; }
       const merged = { ...current, ...body };
       delete merged.forceSyncSessions;
       delete merged.maxConcurrentTurns;
@@ -374,15 +380,13 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
             current.sticker?.sendProbability ?? 1,
           );
         }
-        if (isPlainObj(body.sticker.collect)) {
-          merged.sticker.collect = { ...(current.sticker?.collect ?? {}), ...body.sticker.collect };
-          if (merged.sticker.collect.enabled !== undefined) merged.sticker.collect.enabled = merged.sticker.collect.enabled === true;
-          if (merged.sticker.collect.shareAcrossGroups !== undefined) merged.sticker.collect.shareAcrossGroups = merged.sticker.collect.shareAcrossGroups === true;
-          for (const k of ['maxPerMinute', 'maxPerHour', 'maxRemarkChars']) {
-            if (merged.sticker.collect[k] !== undefined) {
-              const n = Number(merged.sticker.collect[k]);
-              merged.sticker.collect[k] = Number.isFinite(n) ? Math.max(0, Math.round(n)) : current.sticker?.collect?.[k] ?? 0;
-            }
+        if (checked) {
+          const collect = checked.collect;
+          merged.sticker.collect = collect;
+          if (collect.shareAcrossGroups !== undefined) collect.shareAcrossGroups = collect.shareAcrossGroups === true;
+          if (collect.maxRemarkChars !== undefined) {
+            const n = Number(collect.maxRemarkChars);
+            collect.maxRemarkChars = Number.isFinite(n) ? Math.max(0, Math.round(n)) : current.sticker?.collect?.maxRemarkChars ?? 0;
           }
           for (const [k, minV, maxV, fallbackV] of [
             ['maxBytes', 64 * 1024, 6 * 1024 * 1024, 2 * 1024 * 1024],
@@ -505,12 +509,8 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
       if (merged.enabled !== undefined) merged.enabled = merged.enabled === true;
       if (merged.provideRecommendations !== undefined) merged.provideRecommendations = merged.provideRecommendations === true;
       if (merged.agentPreset !== undefined) merged.agentPreset = String(merged.agentPreset ?? '');
-      if (body.customPreset === undefined) {
-        merged.customPreset = current.customPreset ?? ctx.cfg.socialV2?.customPreset ?? null;
-      }
-      if (body.customPresets === undefined) {
-        merged.customPresets = resolveNormalizedCustomPresets(current, ctx.cfg.socialV2);
-      }
+      merged.customPreset = stripNestedPresetFieldsFromSnapshot(merged.customPreset);
+      merged.customPresets = resolveNormalizedCustomPresets(merged, null);
       const effectiveMaxConcurrentTurns = body.maxConcurrentTurns !== undefined
         ? normalizeMaxConcurrentTurns(body.maxConcurrentTurns, 2)
         : normalizeMaxConcurrentTurns(ctx.cfg.agy?.maxConcurrentTurns, 2);

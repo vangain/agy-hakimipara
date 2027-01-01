@@ -1805,6 +1805,7 @@ export async function executeExternalChatTurn({
   sessionKey = '',
   boundToken = '',
   incomingBiliDmReply = null,
+  collectAllowed = true, canCollectSticker,
   bridgeControlUrl = '',
   requestedModel = '',
   isQuotaFallback = false,
@@ -1890,12 +1891,16 @@ export async function executeExternalChatTurn({
         workspaceDir,
         fetchImpl,
         includeReminder: !isV2EnvelopeTurn || intentRes.matchedTools.has('qq_reminder_add'),
-        includeStickerCollection: intentRes.matchedTools.has('qq_collect_sticker'),
+        includeStickerCollection: collectAllowed !== false && intentRes.matchedTools.has('qq_collect_sticker')
+          && (typeof canCollectSticker !== 'function' || canCollectSticker()),
         ...(useIntentGate && intentRes ? { intentFilter: intentRes.matchedTools } : {}),
       });
       activeTools = built.tools;
       activeExecutor = built.executeToolCall;
     }
+  }
+  if (collectAllowed === false || (typeof canCollectSticker === 'function' && !canCollectSticker())) {
+    activeTools = activeTools.filter(t => t.name !== 'qq_collect_sticker');
   }
   const hasFunctionTools = activeTools.length > 0 && typeof activeExecutor === 'function';
 

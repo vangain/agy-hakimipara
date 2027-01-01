@@ -1,3 +1,4 @@
+import { evaluateStickerCollectAccess } from '../sticker-collect-policy.js';
 import { applyAffectionMood } from '../affection-mood.js';
 import { recordReplySuccess } from '../reply-completion.js';
 import { sessionSendConfig } from '../send-limits.js';
@@ -228,8 +229,16 @@ export function createSocialV2CoreRoutes(ctx) {
       };
       const tools = ctx.cfg.socialV2?.tools ?? {};
       const stickerToolFlags = new Set(['listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker']);
+      const collectTarget = validateRouteSessionTarget(key, undefined, ctx);
+      const collectKey = collectTarget.ok ? collectTarget.key : canonicalSessionKey(key) || key;
+      const { collectAllowed } = evaluateStickerCollectAccess({
+        cfg: ctx.cfg, key: collectKey, isOwner: ctx.isOwnerChatSessionKey?.(collectKey),
+        stickerEnabled: collectTarget.ok && ctx.stickerEnabled(), v2ToolEnabled: ctx.v2ToolEnabled?.('collectSticker'),
+        botPermissions: ctx.botPermissions,
+      });
       const enabledTools = [];
       for (const [flag, name] of Object.entries(toolMap)) {
+        if (flag === 'collectSticker' && !collectAllowed) continue;
         if (tools[flag] !== false && !(stickerToolFlags.has(flag) && !ctx.stickerEnabled())) enabledTools.push(name);
       }
       if (section === 'config') {
@@ -256,7 +265,7 @@ export function createSocialV2CoreRoutes(ctx) {
         return true;
       }
       // 让 prompt 里的表情摘要尽量新鲜：按 TTL 同步一次 QQ 收藏表情（失败不阻塞）。
-      if (ctx.cfg.socialV2?.sticker?.enabled !== false) {
+      if (collectTarget.platform !== 'wechat' && ctx.cfg.socialV2?.sticker?.enabled !== false) {
         try { await ctx.syncStickerLibrary(false); } catch {}
       }
       const promptContextQuery = typeof ctx.extractContextQueryV2 === 'function'
@@ -325,7 +334,7 @@ export function createSocialV2CoreRoutes(ctx) {
                 shareCollectedAcrossGroups,
               })
               : '',
-            strategy: ctx.cfg.socialV2?.sticker?.includeInPrompt !== false ? buildStickerStrategyHint(stickerGate.probability) : '',
+            strategy: ctx.cfg.socialV2?.sticker?.includeInPrompt !== false ? buildStickerStrategyHint(stickerGate.probability, { collectEnabled: collectAllowed }) : '',
           };
         })(),
         kaomoji: (() => {
