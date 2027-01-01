@@ -3,6 +3,7 @@
  *
  * 从 src/agy-client.js 拆出的独立回合执行层（绑定 AgyApiClient 实例上下文调用）。
  */
+import { stripNativeCollectHints } from '../sticker-collect-policy.js';
 import path from 'node:path';
 import { createModelFallbackGuard } from '../model-fallback-guard.js';
 import { isPrivateSessionKey } from '../platform-key.js';
@@ -590,7 +591,7 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
       Object.assign(job.clock, { model: turnModel, backend: effProvider });
     }
     const promptPreview = summarizePromptForLivePreview(job.promptText, job.promptPreview);
-    const promptForExternal = fitPromptWithinBudget(job.promptText, MAX_CLIENT_LS_PROMPT_CHARS);
+    const promptForExternal = fitPromptWithinBudget(stripNativeCollectHints(job.promptText, job.collectHints), MAX_CLIENT_LS_PROMPT_CHARS);
 
     if (session.activeTurn?.aborted) {
       session.activeTurn.finished = true;
@@ -707,6 +708,8 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
         sessionKey,
         boundToken,
         incomingBiliDmReply: job.incomingBiliDmReply,
+        collectAllowed: job.collectAllowed,
+        canCollectSticker: job.canCollectSticker,
         requestedModel,
         isQuotaFallback,
         promptText: boundToken

@@ -4,6 +4,7 @@
  * 消除 social-v2-core.js 与 social-v2-wake-and-wait.js 之间约 520 行重复逻辑，
  * 并统一提供 parseRouteMessagesList 防止 send-burst / send-message 解析分叉或未定义报错。
  */
+import { normalizeStickerCollectConfig, sanitizeStickerPreset } from '../sticker-collect-policy.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
@@ -457,7 +458,7 @@ export function createSocialV2RouteHelpers(ctx) {
     if (isPlainObj(rt.sticker?.collect) || isPlainObj(fv.sticker?.collect)) {
       out.sticker = {
         ...(isPlainObj(out.sticker) ? out.sticker : {}),
-        collect: { ...(isPlainObj(rt.sticker?.collect) ? rt.sticker.collect : {}), ...(isPlainObj(fv.sticker?.collect) ? fv.sticker.collect : {}) },
+        collect: normalizeStickerCollectConfig(fv.sticker?.collect, rt.sticker?.collect),
       };
     }
     if (isPlainObj(rt.voice?.tts) || isPlainObj(fv.voice?.tts)) {
@@ -484,6 +485,9 @@ export function createSocialV2RouteHelpers(ctx) {
     for (const k of CUSTOM_PRESET_V2_KEYS) {
       if (srcV2[k] !== undefined) v2Snap[k] = clonePlainJson(srcV2[k]);
     }
+    if (!isPlainObj(v2Snap.sticker)) v2Snap.sticker = {};
+    const collect = v2Snap.sticker.collect = normalizeStickerCollectConfig(v2Snap.sticker.collect);
+    for (const scope of ['group', 'private', 'ownerPrivate']) collect[scope] ??= null;
     if (v2Snap.kaomoji !== undefined) {
       v2Snap.kaomoji = normalizeKaomojiConfig(v2Snap.kaomoji, DEFAULT_KAOMOJI_CONFIG);
     }
@@ -516,7 +520,7 @@ export function createSocialV2RouteHelpers(ctx) {
     const srcSlang = (ctx.cfg?.slang && typeof ctx.cfg.slang === 'object')
       ? ctx.cfg.slang
       : ((file?.slang && typeof file.slang === 'object') ? file.slang : {});
-    return {
+    return stripNestedPresetFieldsFromSnapshot({
       savedAt: Date.now(),
       socialV2: v2Snap,
       slang: {
@@ -525,7 +529,7 @@ export function createSocialV2RouteHelpers(ctx) {
         autoResearch: srcSlang.autoResearch === true,
       },
       maxConcurrentTurns: normalizeMaxConcurrentTurns(ctx.cfg?.agy?.maxConcurrentTurns ?? file?.agy?.maxConcurrentTurns, 2),
-    };
+    });
   }
 
   function sanitizeCustomPresetId(raw) {
@@ -537,16 +541,7 @@ export function createSocialV2RouteHelpers(ctx) {
     return cleaned || fallback;
   }
 
-  function stripNestedPresetFieldsFromSnapshot(snap) {
-    if (!snap || typeof snap !== 'object') return null;
-    const out = clonePlainJson(snap);
-    if (isPlainObj(out.socialV2)) {
-      delete out.socialV2.customPreset;
-      delete out.socialV2.customPresets;
-      delete out.socialV2.activePreset;
-    }
-    return out;
-  }
+  const stripNestedPresetFieldsFromSnapshot = sanitizeStickerPreset;
 
   function resolveNormalizedCustomPresets(primaryV2, fallbackV2) {
     const rawList = Array.isArray(primaryV2?.customPresets)
@@ -858,6 +853,10 @@ export function createSocialV2RouteHelpers(ctx) {
       const file = ctx.readConfigObject(configFile);
       const fileV2 = (file.socialV2 && typeof file.socialV2 === 'object' && !Array.isArray(file.socialV2)) ? file.socialV2 : {};
 
+      // 即使只操作预设，也不能把旧文件中的临时增量字段写回。
+      if (isPlainObj(fileV2.sticker?.collect)) {
+        fileV2.sticker = { ...fileV2.sticker, collect: normalizeStickerCollectConfig(fileV2.sticker.collect) };
+      }
       if (action === 'clear') {
         const prevActive = String(fileV2.activePreset ?? ctx.cfg.socialV2?.activePreset ?? '');
         const nextActive = (prevActive === 'custom' || prevActive.startsWith('custom:')) ? '' : prevActive;
@@ -923,7 +922,7 @@ export function createSocialV2RouteHelpers(ctx) {
           return true;
         }
         target.name = sanitizeCustomPresetName(rawName, target.name);
-        let nextLegacy = fileV2.customPreset ?? ctx.cfg.socialV2?.customPreset ?? null;
+        let nextLegacy = stripNestedPresetFieldsFromSnapshot(fileV2.customPreset ?? ctx.cfg.socialV2?.customPreset);
         if (nextLegacy && typeof nextLegacy === 'object') {
           const legId = sanitizeCustomPresetId(nextLegacy.id) || 'default';
           if (legId === targetId) {
@@ -959,19 +958,27 @@ export function createSocialV2RouteHelpers(ctx) {
             return true;
           }
         } else {
-          snap = fileV2.customPreset ?? ctx.cfg.socialV2?.customPreset ?? (presetsList[0] || null);
+          snap = stripNestedPresetFieldsFromSnapshot(fileV2.customPreset ?? ctx.cfg.socialV2?.customPreset ?? presetsList[0]);
         }
         if (!snap || typeof snap !== 'object' || !snap.socialV2 || typeof snap.socialV2 !== 'object') {
           sendJson({ ok: false, error: '尚未保存自定义配置，请先点击「+ 另存当前为预设」' }, 400);
           return true;
         }
         const restoredV2 = mergeBaseSocialV2(ctx.cfg.socialV2, fileV2);
+        const liveCollect = restoredV2.sticker?.collect;
+        const liveStickerSessionOverrides = liveCollect?.sessionOverrides;
         const liveSessionHints = normalizeSessionHintOverridesMap(restoredV2.wake?.sessionHintOverrides);
         const liveSessionWakes = normalizeSessionWakeOverridesMap(restoredV2.wake?.sessionWakeOverrides);
         for (const k of CUSTOM_PRESET_V2_KEYS) {
           if (snap.socialV2[k] === undefined) continue;
           const snapVal = clonePlainJson(snap.socialV2[k]);
-          if (k === 'kaomoji') {
+          if (k === 'sticker') {
+            if (!isPlainObj(snapVal)) continue;
+            const collect = normalizeStickerCollectConfig(snapVal.collect, liveCollect);
+            if (liveStickerSessionOverrides) collect.sessionOverrides = liveStickerSessionOverrides;
+            else delete collect.sessionOverrides;
+            restoredV2.sticker = { ...restoredV2.sticker, ...snapVal, collect };
+          } else if (k === 'kaomoji') {
             restoredV2.kaomoji = normalizeKaomojiConfig(
               snapVal,
               isPlainObj(restoredV2.kaomoji) ? restoredV2.kaomoji : DEFAULT_KAOMOJI_CONFIG,
@@ -996,13 +1003,6 @@ export function createSocialV2RouteHelpers(ctx) {
               : mergedSj;
           } else if (isPlainObj(snapVal) && isPlainObj(restoredV2[k])) {
             restoredV2[k] = { ...restoredV2[k], ...snapVal };
-            if (k === 'sticker' && (isPlainObj(restoredV2.sticker?.collect) || isPlainObj(snapVal.collect))) {
-              restoredV2.sticker.collect = {
-                ...(isPlainObj(ctx.cfg.socialV2?.sticker?.collect) ? ctx.cfg.socialV2.sticker.collect : {}),
-                ...(isPlainObj(fileV2?.sticker?.collect) ? fileV2.sticker.collect : {}),
-                ...(isPlainObj(snapVal.collect) ? snapVal.collect : {}),
-              };
-            }
           } else {
             restoredV2[k] = snapVal;
           }
@@ -1079,7 +1079,7 @@ export function createSocialV2RouteHelpers(ctx) {
       }
 
       // action === 'save'（默认：兼容旧版无参保存，同时支持新建多套命名预设与按 id 覆盖指定预设）
-      const snapshot = stripNestedPresetFieldsFromSnapshot(buildCustomPresetSnapshot(file));
+      const snapshot = buildCustomPresetSnapshot(file);
       const presetsList = resolveNormalizedCustomPresets(fileV2, ctx.cfg.socialV2);
       const reqId = sanitizeCustomPresetId(body?.id);
       const hasExplicitName = typeof body?.name === 'string' && body.name.trim().length > 0;

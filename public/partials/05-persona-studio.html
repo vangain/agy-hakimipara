@@ -1171,6 +1171,28 @@
         <div class="meta u-mt-6">推荐静图 1280px/2MB，最高 8K 7680px/6MB；动图 480~720px/2~5MB，最高 4K 3840px/10MB。MB 是压缩目标非硬上限：长边≤设定 1.5 倍（静图封顶 8K、动图封顶 4K）且达标即无损直存，否则逐级压缩；无 ffmpeg 或压缩失败时可能保留超标原图兜底。动图过大易致 QQ 发送超时、客户端卡顿并多占磁盘。</div>
       </div>
 
+      <details id="stickerCollectLimitsBox" class="lg-inset-box u-mt-8" style="padding:8px 10px">
+        <summary class="meta" style="font-weight:600">AI 偷图频控与分会话限制（全局 / 群聊 / 私聊 / 特别覆盖）</summary>
+        <div class="row u-mt-8">
+          <select id="stickerCollectLimitScope" aria-label="范围" class="u-w-auto">
+            <option value="global">全局默认<option value="group">群聊覆盖<option value="private">私聊默认（含主人）<option value="ownerPrivate">主人私聊覆盖<option value="session">指定会话覆盖</select>
+          <input id="stickerCollectLimitKey" type="text" aria-label="会话键" placeholder="qq:group:123 或 wechat:private:456" list="stickerCollectLimitKeys" hidden>
+          <datalist id="stickerCollectLimitKeys"></datalist>
+          <select id="stickerCollectLimitEnabled" aria-label="偷图" class="u-w-auto">
+            <option value="inherit" disabled>继承上级<option value="on">允许<option value="off">禁止</select>
+          <span class="meta">0=不限，覆盖留空=继承，无唤醒记录不计单轮</span>
+        </div>
+        <div class="row u-mt-6">
+          <label>单轮<input id="stickerCollectLimitTurn" type="number" min="0" max="30" step="any" style="width:70px"></label>
+          <label>每分<input id="stickerCollectLimitMin" type="number" min="0" max="120" step="any" style="width:70px"></label>
+          <label>每时<input id="stickerCollectLimitHour" type="number" min="0" max="1000" step="any" style="width:70px"></label>
+          <button id="stickerCollectLimitSaveBtn" type="button" class="small primary">保存限额</button>
+          <button id="stickerCollectLimitClearBtn" type="button" class="small">清除覆盖</button>
+          <span id="stickerCollectLimitMsg" class="meta" role="status"></span>
+        </div>
+        <div id="stickerCollectLimitSummary" class="meta u-mt-6"></div>
+      </details>
+
       <div id="officialStickerPacksBox" class="lg-inset-box" style="margin-top:12px">
         <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
           <div>

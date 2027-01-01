@@ -528,9 +528,6 @@ async function loadV2Config(options = {}) {
     if (stkProbSlider) stkProbSlider.value = String(Math.round(stkProb * 100));
     if (typeof syncWakeSliderLabels === 'function') syncWakeSliderLabels();
     const stkCollect = stk.collect || {};
-    document.getElementById('v2StickerCollectEnabled').checked = stkCollect.enabled !== false;
-    document.getElementById('v2StickerCollectPerMin').value = stkCollect.maxPerMinute ?? 2;
-    document.getElementById('v2StickerCollectPerHour').value = stkCollect.maxPerHour ?? 10;
     document.getElementById('v2StickerCollectRemarkMax').value = stkCollect.maxRemarkChars ?? 20;
     const shareGrpEl = document.getElementById('v2StickerCollectShareGroups');
     if (shareGrpEl) {
@@ -733,10 +730,7 @@ async function saveV2Config(options = {}) {
         return Math.min(1, Math.max(0, Number(n.toFixed(4))));
       })(),
       collect: {
-        enabled: document.getElementById('v2StickerCollectEnabled').checked,
         shareAcrossGroups: Boolean(document.getElementById('v2StickerCollectShareGroups')?.checked),
-        maxPerMinute: Math.max(0, Math.round(Number(document.getElementById('v2StickerCollectPerMin').value) || 0)),
-        maxPerHour: Math.max(0, Math.round(Number(document.getElementById('v2StickerCollectPerHour').value) || 0)),
         maxRemarkChars: Math.min(50, Math.max(1, Math.round(Number(document.getElementById('v2StickerCollectRemarkMax').value) || 20)))
       }
     },
@@ -1231,7 +1225,6 @@ const V2_HUB_FEATURES = [
   { id: 'trpgDice', cat: 'media', name: 'TRPG 跑团骰娘 & AI KP', cost: 'low', short: '支持骰点指令与 AI 带团', desc: '零 Token 真随机指令（.r/.ra/.sc/.st/.coc/.dnd/.jrrp）+ 大成功/大失败人设吐槽 + AI 带团工具。', el: 'v2TrpgEnabled', body: (on) => ({ trpg: { enabled: on } }) },
   { id: 'tabletopGames', cat: 'media', name: '海龟汤 & 谁是卧底桌游', cost: 'zero', short: '入座分流零打扰 · 15分钟自动散桌', desc: '群聊短局海龟汤与谁是卧底状态机：未入座群友正常水群零打扰，支持 15 分钟自动散桌与 JSON/YAML 本地题包导入。', el: 'v2TabletopEnabled', body: (on) => ({ tabletop: { enabled: on } }) },
   { id: 'stickerPrompt', cat: 'media', name: '表情摘要注入提示词', cost: 'mid', short: '附带常用表情摘要提高命中率', desc: '每次唤醒附带常用表情摘要，发表情更准但会增加提示词体积。', el: 'v2StickerIncludePrompt', body: (on) => ({ sticker: { includeInPrompt: on } }) },
-  { id: 'stickerCollect', cat: 'media', name: 'AI 收藏表情', cost: 'low', short: '自动收藏群友常用表情', desc: '猫猫偶尔收藏群友发的表情并写简短备注。', el: 'v2StickerCollectEnabled', body: (on) => ({ sticker: { collect: { enabled: on } } }) },
 ];
 let v2HubTab = 'trigger';
 let v2HubFilter = 'all';

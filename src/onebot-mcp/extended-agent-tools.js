@@ -114,7 +114,7 @@ export function registerExtendedMediaTools({ server, cfg, agentApi, agentApiLong
   if (cfg.socialV2?.tools?.sendWebImage !== false) {
   server.tool(
     'qq_send_web_image',
-    '通过公网 http(s) 图片链接直接把图片发到当前 QQ 会话（先用 web_image_search 搜图，或发送聊天/网页里的公网图片 URL）。桥接内置 SSRF 防护、PNG/JPEG/GIF/WebP 魔数校验与防盗链 fallbackUrl 自动兜底；支持带 throughSeq 一步收尾。如果搜到特别好用的梗图，也可以顺便用 qq_collect_sticker 传 imageUrl 收藏入库。',
+    '通过公网 http(s) 图片链接直接把图片发到当前 QQ 会话（先用 web_image_search 搜图，或发送聊天/网页里的公网图片 URL）。桥接内置 SSRF 防护、PNG/JPEG/GIF/WebP 魔数校验与防盗链 fallbackUrl 自动兜底；支持带 throughSeq 一步收尾。当前会话允许收藏时，可用 qq_collect_sticker 传 imageUrl 收藏入库。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),

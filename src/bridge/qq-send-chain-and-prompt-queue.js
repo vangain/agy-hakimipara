@@ -1,3 +1,4 @@
+import { evaluateStickerCollectAccess } from '../sticker-collect-policy.js';
 import { isExternalChatBackendMode } from '../external-chat-backend.js';
 import { canBudgetHistory, classifyTurnComplexity } from './simple-question-budget.js';
 import { selectWakeWindow, waitForWakeInputs } from './send-chain-utils.js';
@@ -971,6 +972,7 @@ export function createSendChainAndPromptQueue(deps) {
       sharedSkipped: false,
     };
     let livePromptPreview = typeof opts.promptPreview === 'string' ? opts.promptPreview.trim() : '';
+    let wakePrefix = '';
     let slangContextQuery = '';
     if (opts.wakeReason) {
       if (typeof opts.beforeDispatch === 'function' && opts.beforeDispatch() === false) {
@@ -1163,6 +1165,7 @@ export function createSendChainAndPromptQueue(deps) {
       }
       dietMeta.episode = episode;
       promptText = buildWakePromptV2(key, opts.wakeReason, {
+        shownRows, externalTurn: checkExtBackend(),
         providerScopeContext: providerActive ? providerTurn.context : null,
         compactHistory: Boolean(cfg.socialV2?.fastPath?.simpleQuestionCompact === true
           && dietEligible && guidedWake && !activeSessionStats?.running && !episode?.explicit
@@ -1189,6 +1192,7 @@ export function createSendChainAndPromptQueue(deps) {
         dietMeta.quickModel = quick.trim();
         dietMeta.quickProvider = activeBackendMode === 'gemini-api' ? 'gemini-api' : 'openai-compat';
       }
+      wakePrefix = promptText;
       promptText += snapBlock;
       if (wakeTiming) wakeTiming.promptReadyAt = Date.now();
       if (!livePromptPreview) {
@@ -1333,9 +1337,21 @@ export function createSendChainAndPromptQueue(deps) {
           && wakeState.agentToken === wakeToken && wakeState.lastUnreadSeq === seq,
       });
     }
+    // AGY 会 trimStart，黑话词典可能插在唤醒前缀之前。只接受完整、可核对的系统前缀。
+    const offset = wakePrefix ? finalPromptWithSlang.trimStart().indexOf(wakePrefix.trimStart()) : -1;
+    const collectHints = offset < 0 ? [] : dietMeta.collectHints?.map(({ start, text }) => ({
+      start: offset + start - (wakePrefix.length - wakePrefix.trimStart().length), text,
+    }));
+    // 外部模型真正挂载工具时，权限可能已被控制台收紧。回调只暴露布尔结果。
+    const canCollectSticker = () => evaluateStickerCollectAccess({
+      cfg, key, isOwner: checkOwnerChat(key), botPermissions,
+    }).collectAllowed;
     let accepted;
     try {
       accepted = await api.sessions.prompt({
+        ...(isAgyBackend ? {
+          collectHints, canCollectSticker, collectAllowed: dietMeta.collectAllowed ?? canCollectSticker(),
+        } : {}),
         sessionId,
         mode: 'queue',
         content,

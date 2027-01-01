@@ -137,3 +137,44 @@ test('QQ favorites get reserved slots after filtering, and use participates in c
   });
   assert.equal(pick?.id, 'scoped-fav');
 });
+
+test('real external turn and quota fallback intersect explicit intent with session access, preserving quoted user text', async () => {
+  const { executeExternalApiTurnMethod } = await import('../src/agy/client-ls-and-external-turns.js');
+  const { createAgyRpcFacades } = await import('../src/agy/unary-rpc-router.js');
+  for (const [text, allowed, fallback, mounted, revoked] of [
+    ['收藏这张', true, true, false, true],
+    ['看看图', true, false, false], ['收藏这张', true, false, true],
+    ['收藏这张', false, false, false], ['收藏这张', false, true, false], ['收藏这张', true, true, true],
+  ]) {
+    const session = { sessionId: 'test', queue: [] };
+    let body;
+    const client = {
+      externalApi: { openaiBaseUrl: 'https://example.org/v1', openaiModel: 'sample', openaiApiKey: 'fake' },
+      _resolveSessionKey: () => 'qq:group:101', _resolveSessionToken: () => 'session-test',
+      _ensureSessionRecord: () => session, _ok: x => x, _drainSessionQueue() {}, _emitSessionEvent() {}, _emitLive() {}, _saveState() {},
+      _fetch: async (_, init) => {
+        body = JSON.parse(init.body);
+        return Response.json({ choices: [{ message: { content: 'OK' } }] });
+      },
+    };
+    const { sessions } = createAgyRpcFacades(client, { slotHeadStartMs: new Map() });
+    const hint = fallback ? '【偷图小提醒】系统生成的内容' : '示例文字';
+    const snapshot = '【本次消息快照】\n' + JSON.stringify({ messages: [{ messageId: '7', plain: text + ' 用户引用' + hint }] });
+    await sessions.prompt({
+      sessionId: session.sessionId,
+      content: (fallback ? hint + '\n\n' : '') + snapshot,
+      collectAllowed: allowed, canCollectSticker: () => !revoked, collectHints: fallback ? [{ start: 0, text: hint }] : [],
+    });
+    const job = session.queue.shift();
+    assert.equal(job.collectAllowed, allowed);
+    await executeExternalApiTurnMethod.call(client, session, job, 'openai-compat', {
+      isQuotaFallback: fallback,
+      reuseTurn: fallback ? { turnNumber: 1, turnId: 'first', startedAt: Date.now() } : null,
+    });
+    assert.ok(body);
+    assert.equal((body.tools || []).some(t => t.function.name === 'qq_collect_sticker'), mounted, text);
+    const sent = JSON.stringify(body.messages);
+    assert.ok(sent.includes('用户引用' + hint));
+    assert.equal(sent.split(hint).length, 2);
+  }
+});

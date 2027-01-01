@@ -286,6 +286,7 @@
       "sendProbability": 1,
       "collect": {
         "enabled": true,
+        "maxPerTurn": 1,
         "maxPerMinute": 2,
         "maxPerHour": 10,
         "maxRemarkChars": 20

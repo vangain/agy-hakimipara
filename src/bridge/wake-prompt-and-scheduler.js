@@ -31,6 +31,7 @@ import { detectModelRefusalOutput, computeTurnReadOnlyLeaseMs } from '../v2-hybr
 import { mergeBuiltinHeartExtraPrompts } from '../memory/hakimi-heart-core.js';
 import { findBiliMemberBindingByGroupUser } from '../bili-client.js';
 import { buildStickerContext, buildStickerStrategyHint, evaluateStickerTurnGate } from '../sticker-lib.js';
+import { nativeCollectHints, buildStickerCollectTurnHint, extractUnreadStickerImageIds, evaluateStickerCollectAccess } from '../sticker-collect-policy.js';
 import { evaluateKaomojiTurnGate, buildKaomojiPromptLine } from '../kaomoji-lib.js';
 import { buildQqFacePromptHint, isQqFaceEnabled, normalizeQqFaceConfig } from '../qq-faces.js';
 import { buildRefImagePromptHint } from '../ref-image-lib.js';
@@ -287,6 +288,7 @@ export function createWakePromptAndScheduler(deps) {
   }
 
   function buildWakePromptV2(key, reason, {
+    shownRows, externalTurn = false,
     rotatedReason = '',
     auditSections = null,
     precomputedFacts = null,
@@ -517,6 +519,13 @@ export function createWakePromptAndScheduler(deps) {
     });
     const localMemeHit = Boolean(intentSniff.needsMemeCheck && typeof confirmedSlangListV2 === 'function' && hasConfirmedLocalSlangMatch(confirmedSlangListV2(key, { query: '', limit: 200 }), intentSniff.suspectedMeme?.plan || intentSniff.suspectedMeme?.candidate));
     const suspectedMemeLine = (!providerActive && intentSniff.needsMemeCheck) ? buildSuspectedMemeTurnHint(intentSniff.suspectedMeme, { hasNativeSearchWeb, hasLocalHit: localMemeHit }) : '';
+    const collectRows = Array.isArray(shownRows) ? shownRows : st.unread;
+    const { collectAllowed, policy: collectPolicy } = evaluateStickerCollectAccess({
+      cfg, key, isPrivate: isPrivWakeNow, isOwner: checkOwnerChat(key), v2ToolEnabled, botPermissions,
+    });
+    const allowCollectHint = collectAllowed && !externalTurn && !(isPrivWakeNow && stickerCfg.privateStealHint === false);
+    const unreadImgIds = collectAllowed ? extractUnreadStickerImageIds(collectRows) : [];
+    if (dietMeta) dietMeta.collectAllowed = collectAllowed;
     const stickerLine = stickerCfg.enabled === false
       ? ''
       : (!stickerGate.allowed
@@ -537,7 +546,7 @@ export function createWakePromptAndScheduler(deps) {
                 ? specBundle.stickerCtxText
                 : buildStickerContext(getVisibleStickerEntries(liveStickers, key), stickerCfg.promptMaxStickers ?? 8, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [], shareCollectedAcrossGroups, vectorScores: stickerVectorIndex?.getStickerVectorScoresSync?.(contextQuery) || null });
               if (useDiet || onDemandActive) return ctxText ? `${ctxText}\n\n` : '';
-              return `${buildStickerStrategyHint(stickerGate.probability)}\n${ctxText}\n\n`;
+              return `${buildStickerStrategyHint(stickerGate.probability, { collectEnabled: allowCollectHint })}\n${ctxText}\n\n`;
             })()
           : ''));
     const kaomojiGate = evaluateKaomojiTurnGate(st, cfg.socialV2?.kaomoji, { forceNew: true });
@@ -614,21 +623,10 @@ export function createWakePromptAndScheduler(deps) {
           return hint ? `${hint}\n\n` : '';
         })()
       : '';
-    const canStealSticker = cfg.socialV2?.sticker?.enabled !== false && v2ToolEnabled('collectSticker');
-    const unreadImgIds = canStealSticker
-      ? [...new Set(
-          (Array.isArray(st.unread) ? st.unread : [])
-            .filter((m) => m && !m.isSelf && m.messageId && (
-              (Array.isArray(m.media) && m.media.some((x) => x?.kind === 'image'))
-              || /\[(?:图片|动画表情|表情)\]/.test(String(m.text || m.plain || ''))
-            ))
-            .map((m) => String(m.messageId)),
-        )].slice(-2)
-      : [];
-    const allowStealHint = !(isPrivateSessionKey(key) && cfg.socialV2?.sticker?.privateStealHint === false);
-    const collectStickerHintLine = (allowStealHint && unreadImgIds.length > 0)
-      ? `【偷图小提醒】本轮群友发了图片/表情（messageId=${unreadImgIds.join(', ')}）：用 qq_get_message_images 看完后，如果觉得搞笑、魔性或有梗，非常鼓励顺手调一次 qq_collect_sticker(key, messageId, token, remark, tags) 偷进本群表情库，以后聊天直接拿群友的图用 qq_send_sticker 反杀/玩梗会超像活人（挑真正好玩的偷，普通截图/二维码/广告不偷，单轮最多偷 1 张）。\n\n`
-      : '';
+    // 【偷图小提醒】只引用本次快照实际展示的图片。
+    const collectStickerHintLine = buildStickerCollectTurnHint({
+      policy: collectPolicy, imageIds: unreadImgIds, canStealSticker: collectAllowed, allowStealHint: allowCollectHint,
+    });
     const ttsSpontaneous = Boolean(!String(key || '').toLowerCase().startsWith('wechat:') && cfg.socialV2?.voice?.tts?.enabled === true && v2ToolEnabled('sendVoice') && cfg.socialV2?.voice?.tts?.spontaneousSpeak === true);
     const ttsLine = buildTurnTtsPromptAndAutoVoicePlan({ key, st, cfg, reason, intentSniff, fastTagEnabled: cfg.socialV2?.fastPath?.enabled !== false, preSleepEnabled: cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key), v2ToolEnabled, resolveSessionRole, botPermissions, autoVoiceRng });
     const reminderLine = (intentSniff.needsReminder && v2ToolEnabled('reminders'))
@@ -691,7 +689,7 @@ export function createWakePromptAndScheduler(deps) {
       preSleepWaitEnabled: preSleepEnabled,
       scopedReadOnlyMcp: cfg.socialV2?.fastPath?.scopedReadOnlyMcp ?? 'auto',
       allowSpontaneousVoice: ttsSpontaneous,
-      intentSniff: { ...intentSniff, needsStickerOp: Boolean(intentSniff.needsStickerOp || unreadImgIds.length > 0) },
+      intentSniff: { ...intentSniff, needsStickerOp: Boolean(intentSniff.needsStickerOp || (collectAllowed && unreadImgIds.length > 0)) },
     });
     const waitToolCallable = Boolean(
       v2ToolEnabled('waitMessages')
@@ -911,7 +909,9 @@ export function createWakePromptAndScheduler(deps) {
     const loreLine = providerActive || loreSkipped ? '' : rawLoreLine;
     // 将固定不变的静态角色设定与行为契约严格置顶、易变秒级时间与未读状态后置，最大化免 CLI 云端 Prefix Cache 命中率
     const staticPrefixBlock = roleLine + identityLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + preSleepLine;
-    const dynamicTurnBlock = effectiveTokenLine + providerMemLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + extExtraPromptLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + localVideoLine + videoExtractLine + composerLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + qqFaceLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + suspectedMemeLine + timeSenseLine;
+    const beforeStickers = effectiveTokenLine + providerMemLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + extExtraPromptLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + localVideoLine + videoExtractLine + composerLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine;
+    const stickerBlock = stickerLine + kaomojiLine + qqFaceLine + carryoverLine + collectStickerHintLine;
+    const dynamicTurnBlock = beforeStickers + stickerBlock + effReplyLine + participationLine + statusLine + suspectedMemeLine + timeSenseLine;
     const base = staticPrefixBlock + dynamicTurnBlock;
     const effBase = useDiet ? (roleLine + initialPromptLine + effPreSleepLine + dynamicTurnBlock) : base;
     const triggeredSeq = wakeReasonSeq(reason);
@@ -1102,6 +1102,9 @@ export function createWakePromptAndScheduler(deps) {
       auditSections.legacyMemory = memoryLine + crossGroupLine + carryoverLine;
       auditSections.stickers = stickerLine + collectStickerHintLine;
       auditSections.systemGuide = guideParts;
+    }
+    if (dietMeta && allowCollectHint && resultPrompt.startsWith(effBase)) {
+      dietMeta.collectHints = nativeCollectHints(effBase.length - dynamicTurnBlock.length + beforeStickers.length, stickerLine, stickerBlock, collectStickerHintLine);
     }
     return resultPrompt;
   }

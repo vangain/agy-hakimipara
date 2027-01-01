@@ -5,6 +5,7 @@
  * - runtime.db WAL 主读恢复 + 裸 key 跨平台隔离 + social-v2.json 异步工作线程落盘
  * - state/initial-prompts.json 会话首次唤醒环境提示词读写与损坏只读降级
  */
+import { normalizeStickerCollectTimes } from '../sticker-collect-policy.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import {
@@ -81,7 +82,7 @@ export function createSocialV2Persistence({
         bootstrapSent: st.bootstrapSent,
         wakeTimes: st.wakeTimes.slice(-200),
         sendTimes: st.sendTimes.slice(-500),
-        stickerCollectTimes: Array.isArray(st.stickerCollectTimes) ? st.stickerCollectTimes.slice(-500) : [],
+        stickerCollectTimes: normalizeStickerCollectTimes(st.stickerCollectTimes),
         lastIncomingAt: st.lastIncomingAt || 0,
         preSleepWaitSatisfiedAt: st.preSleepWaitSatisfiedAt || 0,
         preSleepWaitObservedAt: st.preSleepWaitObservedAt || 0,
@@ -378,7 +379,7 @@ export function createSocialV2Persistence({
             bootstrapSent: !!val.bootstrapSent,
             wakeTimes: Array.isArray(val.wakeTimes) ? val.wakeTimes : [],
             sendTimes: Array.isArray(val.sendTimes) ? val.sendTimes : [],
-            stickerCollectTimes: Array.isArray(val.stickerCollectTimes) ? val.stickerCollectTimes : [],
+            stickerCollectTimes: normalizeStickerCollectTimes(val.stickerCollectTimes),
             pendingWakeTimer: null,
             pendingWakeFirstAt: 0,
             pendingWakeDeadlineAt: 0,

@@ -1,3 +1,4 @@
+import { parsePlatformKey } from '../platform-key.js';
 import crypto from 'node:crypto';
 import { isBuiltinStickerEntry, isSamePlatformGroupScope } from '../sticker-lib.js';
 import { computeImageDHashDetailed, computeImageDHashDetailedAsync, hammingDistanceHex } from '../sticker-ops.js';
@@ -104,8 +105,12 @@ export function createStickerCollectAndNotesRuntime({
 
   // 收藏聊天里的一张表情（add_custom_face），并按 AI 看到的含义写简短备注（modify_custom_face）。
   async function collectStickerV2(key, input, maybeRemark = '') {
+    const parsed = parsePlatformKey(key);
+    if (!parsed?.explicit) throw new Error('收藏必须指定显式平台会话 key（qq 或 wechat）');
+    key = parsed.key;
+    const isQQ = Boolean(parsed.explicit && parsed.platform === 'qq');
     const cfg = getCfg();
-    const bot = getBot();
+    const bot = isQQ ? getBot() : null;
     const opts = (input && typeof input === 'object' && !Array.isArray(input))
       ? input
       : { messageId: input, remark: maybeRemark };
@@ -172,15 +177,16 @@ export function createStickerCollectAndNotesRuntime({
         throw new Error(`imageIndex=${imageIndex} 超出范围，这条消息共 ${mediaList.length} 张图片/表情`);
       }
       const media = mediaList[imageIndex];
-      if (media?.kind === 'image' || media?.kind === 'sticker') {
-        const img = await fetchOneBotImage(media, { maxBytes: MAX_COLLECT_FETCH_BYTES });
+      const kind = media?.kind || media?.type;
+      if (kind === 'image' || kind === 'sticker') {
+        const img = await fetchOneBotImage(media, { sessionKey: key, maxBytes: MAX_COLLECT_FETCH_BYTES });
         if (img?.buffer) {
           rawBuf = img.buffer;
         } else {
           throw new Error('无法安全获取该图片字节，已拒绝收藏');
         }
-      } else if (media?.kind === 'face') {
-        const face = await fetchFaceMedia(media);
+      } else if (kind === 'face') {
+        const face = await fetchFaceMedia(media, { sessionKey: key });
         if (face?.buffer) rawBuf = face.buffer;
       }
       if (!rawBuf) throw new Error('无法获取该表情的图片源');
@@ -256,7 +262,7 @@ export function createStickerCollectAndNotesRuntime({
 
     // ── 前置查重（拦截 QQ add_custom_face 重复上传与跨压缩格式撞车） ──
     if (opts.forceDuplicate !== true) {
-      if (typeof syncStickerLibrary === 'function') {
+      if (isQQ && typeof syncStickerLibrary === 'function') {
         await syncStickerLibrary(false).catch(() => null);
       }
       const shareAcrossGroups = cfg.socialV2?.sticker?.collect?.shareAcrossGroups === true;
@@ -379,7 +385,7 @@ export function createStickerCollectAndNotesRuntime({
     let emojiId = '';
     let storedVia = 'qq_official';
     let officialErrMsg = '';
-    const canTryOfficial = Boolean(bot?.isConnected || cfg.onebot?.httpUrl);
+    const canTryOfficial = isQQ && Boolean(bot?.isConnected || cfg.onebot?.httpUrl);
     if (canTryOfficial) {
       try {
         const file = 'base64://' + comp.buffer.toString('base64');
@@ -496,10 +502,14 @@ export function createStickerCollectAndNotesRuntime({
     const batchRes = typeof importStickerBatchAsync === 'function'
       ? await importStickerBatchAsync(batchArgs)
       : importStickerBatch(batchArgs);
+    let localDuplicate = false;
     let localId = batchRes.imported?.[0]?.id || '';
     if (!localId && batchRes.skipped?.[0]?.reason === 'duplicate' && batchRes.skipped?.[0]?.duplicateOf) {
       const dupEntry = findSticker(dedupPool, String(batchRes.skipped[0].duplicateOf));
-      if (dupEntry) localId = dupEntry.id;
+      if (dupEntry) {
+        localId = dupEntry.id;
+        localDuplicate = true;
+      }
     }
     if (!localId) {
       const reason = batchRes.skipped?.[0]?.reason || 'unknown';
@@ -512,6 +522,7 @@ export function createStickerCollectAndNotesRuntime({
     const localEntry = findSticker(getStickerEntries(), localId);
     return {
       emojiId: localId,
+      ...(localDuplicate ? { deduplicated: true, duplicateOf: localId, matchReason: 'local_import_duplicate' } : {}),
       entry: stickerForScope(localEntry, key),
       remark: cleanRemark,
       compressed: Boolean(comp.compressed),

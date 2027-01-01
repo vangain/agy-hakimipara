@@ -1,6 +1,7 @@
 /**
  * QQ 媒体（图片 / 表情 / 音视频）抓取、校验与模型归一化管线 (src/bridge/media-pipeline.js)
  */
+import { parsePlatformKey } from '../platform-key.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -173,6 +174,7 @@ export function createMediaPipeline(ctx) {
     getMessageMediaStore,
     generatedImageArchive = null,
     extractMediaFromSegments,
+    fetchBuffer = safeFetchBuffer,
     log = () => {},
   } = ctx;
 
@@ -266,7 +268,8 @@ export function createMediaPipeline(ctx) {
       return null;
     }
     const emojiId = String(media.emojiId || emojiIdFromFileName(media.file) || '');
-    const isSticker = media.kind === 'sticker' || !!emojiId || String(media.subType || '') === '1';
+    const kind = media.kind || media.type;
+    const isSticker = kind === 'sticker' || !!emojiId || String(media.subType || '') === '1';
     const label = isSticker ? '表情' : '图片';
     const failures = [];
     const urls = [];
@@ -276,12 +279,14 @@ export function createMediaPipeline(ctx) {
       urls.push(s);
     };
     pushUrl(media.url);
-    for (const candidate of emojiCdnCandidates(emojiId)) pushUrl(candidate);
+    if (parsePlatformKey(opts?.sessionKey)?.platform !== 'wechat') {
+      for (const candidate of emojiCdnCandidates(emojiId)) pushUrl(candidate);
+    }
 
     const tryUrls = async () => {
       for (const url of urls) {
         try {
-          const fetched = await safeFetchBuffer(url, limitBytes, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+          const fetched = await fetchBuffer(url, limitBytes, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
           const accepted = acceptImageBuffer(fetched.buffer, `${label} URL `);
           if (accepted) return { ...accepted, mimeType: accepted.mimeType || mimeFromUrl(url) };
           failures.push(`${url} 不是有效图片`);
@@ -294,7 +299,7 @@ export function createMediaPipeline(ctx) {
 
     const tryGetImage = async () => {
       if (!bot) return null;
-      if (!(media.kind === 'image' || media.kind === 'sticker')) return null;
+      if (!(kind === 'image' || kind === 'sticker')) return null;
       if (!media.file || !isProbablySafeImageFileRef(media.file)) return null;
       try {
         const info = await bot.getImage({ file: String(media.file) });
@@ -310,7 +315,7 @@ export function createMediaPipeline(ctx) {
         }
         if (obj.url) {
           try {
-            const fetched = await safeFetchBuffer(String(obj.url), limitBytes, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+            const fetched = await fetchBuffer(String(obj.url), limitBytes, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
             const accepted = acceptImageBuffer(fetched.buffer, 'get_image URL 图片');
             if (accepted) return { ...accepted, mimeType: accepted.mimeType || mimeFromUrl(obj.url) };
           } catch (error) {
